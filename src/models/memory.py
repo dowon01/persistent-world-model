@@ -89,6 +89,11 @@ class FrameMemory:
             새로 드러나는 줄을 온전히 담은 가장 최근 프레임을 고른다. 없으면 overlap 규칙과 같다.
             N이 짧을 때 '변화 전' 프레임이 검색되는 문제가 원인인지 확인용.
             (처음엔 context까지 검색했으나, 학습 때 본 적 없는 나이 1~4 memory가 들어가 모델이 망가져 진단이 안 됐다.)
+    tile    (평가 전용 진단, 2026-11-03): 최근 exclude_last장을 뺀 프레임에서, 다음 시야의 칸마다 그 칸을 본 가장 최근 프레임을 골라 합성한다.
+            폐루프에서 변화 전 프레임을 검색해 잊는 문제가 원인인지 재학습 없이 확인용 (M2의 읽기와 같은 내용).
+            입력 형식은 같지만 칸마다 나이가 달라, 학습 때 본 적 없는 입력이다. aligned 모드만 지원.
+    tile_all (평가 전용 진단, 2026-11-05): tile과 같되 최근 exclude_last장도 검색한다. 나이는 학습 때 본 범위(exclude_last+1 이상)로 제한.
+            칸이 최근 프레임에만 있는 N=1에서 변화 전 모습을 가져오는 문제 확인용.
   """
 
   def __init__(self, mode, exclude_last, rule='overlap'):
@@ -103,6 +108,10 @@ class FrameMemory:
     """query [B, 2] → extra [B, C, H, W]. current [B, 2]: 지금 위치 (rule='recent'에서 새로 드러나는 줄 계산)."""
     if self.rule == 'recent':
       return self._read_recent(query, current)
+    if self.rule == 'tile':
+      return self._read_tile(query, self.exclude_last, 1)
+    if self.rule == 'tile_all':
+      return self._read_tile(query, 0, self.exclude_last + 1)
     B = query.shape[0]
     n = len(self.frames) - self.exclude_last
     if n <= 0:
@@ -118,6 +127,40 @@ class FrameMemory:
     src = pos[torch.arange(B), idx]
     age = (len(self.frames) - idx).float()
     return make_condition(self.mode, frames, src, query, age, has)
+
+  def _read_tile(self, query, exclude, age_min):
+    assert self.mode == 'aligned', 'tile 규칙은 aligned 입력만 만든다'
+    B, dev = query.shape[0], query.device
+    n = len(self.frames) - exclude
+    if n <= 0:
+      return make_condition(self.mode, torch.zeros(B, 3, H, W, device=dev), query, query, torch.zeros(B, device=dev),
+                            torch.zeros(B, dtype=torch.bool, device=dev))
+    vx, vy = VIEW
+    pos = torch.stack(self.pos[:n], 1)                        # [B, n, 2]
+    s = query[:, None] - pos
+    ty, tx = torch.meshgrid(torch.arange(vy, device=dev), torch.arange(vx, device=dev), indexing='ij')
+    # dst 타일 u는 src 타일 u + (dst - src)에 있다 (align과 같은 규칙). [B, n, vy, vx]
+    sx, sy = tx + s[..., 0, None, None], ty + s[..., 1, None, None]
+    seen = (sx >= 0) & (sx < vx) & (sy >= 0) & (sy < vy) & ~((sx == vx // 2) & (sy == vy // 2))  # 옛 프레임 속 플레이어 타일 제외
+    order = torch.arange(1, n + 1, device=dev).view(1, n, 1, 1)
+    best, last = (seen * order).max(1)                        # 칸별 가장 최근 프레임 [B, vy, vx]
+    has = best > 0
+    src_x = sx.gather(1, last[:, None])[:, 0].clamp(0, vx - 1)
+    src_y = sy.gather(1, last[:, None])[:, 0].clamp(0, vy - 1)
+    px = torch.arange(TILE, device=dev)
+    Y = (src_y[..., None] * TILE + px)[..., None]             # [B, vy, vx, TILE, 1]
+    X = (src_x[..., None] * TILE + px)[..., None, :]          # [B, vy, vx, 1, TILE]
+    b = torch.arange(B, device=dev).view(B, 1, 1, 1, 1)
+    F = torch.stack(self.frames[:n], 1)                       # [B, n, 3, H, W]
+    patch = F[b, last[..., None, None], :, Y, X]              # [B, vy, vx, TILE, TILE, 3]
+    rgb = torch.zeros(B, 3, H, W, device=dev, dtype=F.dtype)
+    rgb[:, :, :vy * TILE, :vx * TILE] = patch.permute(0, 5, 1, 3, 2, 4).reshape(B, 3, vy * TILE, vx * TILE)
+    mask = torch.zeros(B, 1, H, W, device=dev, dtype=F.dtype)
+    mask[:, :, :vy * TILE, :vx * TILE] = has[:, None].to(F.dtype).repeat_interleave(TILE, 2).repeat_interleave(TILE, 3)
+    age = torch.zeros_like(mask)
+    tile_age = ((len(self.frames) - last).clamp(min=age_min).to(F.dtype) / AGE_SCALE).clamp(max=1)
+    age[:, :, :vy * TILE, :vx * TILE] = tile_age[:, None].repeat_interleave(TILE, 2).repeat_interleave(TILE, 3)
+    return torch.cat([rgb * mask, mask, age * mask], 1)
 
   def _read_recent(self, query, current):
     B, dev = query.shape[0], query.device

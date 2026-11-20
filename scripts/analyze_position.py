@@ -28,9 +28,15 @@ p = argparse.ArgumentParser()
 p.add_argument('--model', default='outputs/memory_aligned/last.pt')
 p.add_argument('--kinds', default='place_stone,place_table')
 p.add_argument('--context', type=int, default=16)
+p.add_argument('--steps', type=int, default=None)
+p.add_argument('--pos_rule', default=None)
 args = p.parse_args()
 dev = torch.device('cuda')
 model, *_ = load_model(args.model, dev)
+if args.steps:
+  model.net.steps = args.steps
+if args.pos_rule:
+  model.pos_rule = args.pos_rule
 clf = TileClassifier(CrafterEnv(seed=0))
 scs = [s for s in load_scenarios('data/scenarios') if str(s['kind']) in args.kinds.split(',')]
 K = args.context

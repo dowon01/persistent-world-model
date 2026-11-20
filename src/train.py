@@ -21,6 +21,7 @@ import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from src.dataset import FrameDataset, list_episodes, split_episodes  # noqa: E402
 from src.models.memory import CHANNELS  # noqa: E402
+from src.models.diffusion import EDMDenoiser  # noqa: E402
 from src.models.memory_model import MemoryWorldModel  # noqa: E402
 from src.models.unet import FrameContextModel, UNet  # noqa: E402
 from src.rollout import rollout, save_side_by_side_gif, to_uint8  # noqa: E402
@@ -37,17 +38,21 @@ def device():
 def build_model(cfg):
   m = cfg['model']
   extra = CHANNELS[m['memory']['mode']] if m.get('memory') else 0
-  return UNet(context=m['context'], channels=tuple(m['channels']), blocks=m['blocks'], cond_dim=m['cond_dim'],
-              extra_in=extra)
+  diff = m.get('diffusion')  # Phase 2: 같은 UNet을 EDM denoiser로 감싼다 (노이즈 섞인 다음 프레임 3채널 추가 입력)
+  net = UNet(context=m['context'], channels=tuple(m['channels']), blocks=m['blocks'], cond_dim=m['cond_dim'],
+             extra_in=extra + (3 if diff else 0))
+  return EDMDenoiser(net, **diff) if diff else net
 
 
 def wrap_model(net, cfg, oracle_pos=None):
   """학습된 net → WorldModel (평가·데모 공용)."""
   m = cfg['model']
   if m.get('memory'):
-    # 평가·데모 검색 규칙 기본값 = recent. v2·v3는 학습도 recent, v1 memory 모델만 overlap 규칙으로 학습했다.
+    # 평가·데모 검색 규칙 기본값 = tile_all (2026-11-05, Phase 2 결과). raw 입력은 칸별 합성을 지원하지 않아 recent.
+    # Phase 1 수치 재현은 --retrieval recent. v2·v3는 학습도 recent, v1 memory 모델만 overlap 규칙으로 학습했다.
+    default = 'tile_all' if m['memory']['mode'] == 'aligned' else 'recent'
     return MemoryWorldModel(net, m['memory']['mode'], oracle_pos=oracle_pos,
-                            retrieval=m['memory'].get('eval_retrieval', 'recent'))
+                            retrieval=m['memory'].get('eval_retrieval', default))
   return FrameContextModel(net)
 
 
@@ -138,6 +143,10 @@ def main():
     loss = 0.0
     for u in range(U):
       target = frames[:, K + u]
+      if isinstance(net, EDMDenoiser):  # Phase 2: EDM 손실 (가중치는 Phase 1과 같은 바뀐 칸 가중치)
+        with torch.autocast(dev.type, torch.bfloat16, enabled=amp):
+          loss = loss + net.loss(ctx, actions[:, u], target, extra, weight) / U
+        continue
       with torch.autocast(dev.type, torch.bfloat16, enabled=amp):
         pred = net(ctx, actions[:, u], extra=extra).float()
       # 픽셀별 (MSE + L1)에 가중치 w = 1 + λ·(바뀐 칸) 를 곱해 평균. weight가 없으면 v1과 같다

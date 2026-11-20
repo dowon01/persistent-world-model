@@ -88,3 +88,54 @@ def test_memory_align_and_model():
     m = MemoryWorldModel(net, mode)
     out = rollout(m, torch.cat([x0, x1])[None].repeat(2, 3, 1, 1, 1)[:, :6], torch.randint(0, 17, (2, 5)))
     assert out.shape == (2, 5, 3, 72, 72)
+
+
+def test_diffusion_denoiser():
+  from src.models.diffusion import EDMDenoiser
+  from src.models.memory_model import MemoryWorldModel
+  d = EDMDenoiser(UNet(context=4, channels=(32, 32, 32, 32), blocks=1, cond_dim=32, extra_in=3))
+  x = torch.rand(2, 4, 3, 72, 72) * 2 - 1
+  a = torch.randint(0, 17, (2,))
+  assert d.loss(x, a, x[:, -1]).ndim == 0
+  s = d.sigmas(torch.device('cpu'))
+  assert len(s) == d.steps + 1 and s[-1] == 0 and abs(float(s[0]) - 5.0) < 1e-3
+  assert rollout(FrameContextModel(d.eval()), x, torch.randint(0, 17, (2, 3))).shape == (2, 3, 3, 72, 72)
+  dm = EDMDenoiser(UNet(context=4, channels=(32, 32, 32, 32), blocks=1, cond_dim=32, extra_in=3 + 5))
+  assert rollout(MemoryWorldModel(dm.eval(), 'aligned'), torch.cat([x, x], 1), torch.randint(0, 17, (2, 3))).shape == (2, 3, 3, 72, 72)
+
+
+def test_tile_memory_composite():
+  from src.models.memory import AGE_SCALE, FrameMemory, make_condition
+  from src.env import TILE, VIEW
+  hx, hy = VIEW[0] // 2, VIEW[1] // 2
+  # 프레임 한 장이면 aligned 입력과 같다 (나이 포함)
+  f = torch.rand(2, 3, 72, 72)
+  p, q = torch.tensor([[0, 0], [3, -2]]), torch.tensor([[1, 1], [3, -1]])
+  m = FrameMemory('aligned', exclude_last=0, rule='tile')
+  m.write(f, p)
+  want = make_condition('aligned', f, p, q, torch.ones(2), torch.ones(2, dtype=torch.bool))
+  assert torch.allclose(m.read(q), want)
+  # 두 장이면 칸마다 더 최근 프레임. 최근 프레임의 플레이어 칸만 옛 프레임에서, 어디에도 없으면 mask 0
+  old, new = torch.full((1, 3, 72, 72), 0.1), torch.full((1, 3, 72, 72), 0.2)
+  m = FrameMemory('aligned', exclude_last=0, rule='tile')
+  m.write(old, torch.tensor([[0, 0]]))
+  m.write(new, torch.tensor([[2, 0]]))
+  e = m.read(torch.tensor([[2, 0]]))[0]
+  at = lambda c, x, y: e[c, y * TILE, x * TILE].item()  # noqa: E731
+  assert abs(at(0, hx + 1, hy) - 0.2) < 1e-6 and abs(at(4, hx + 1, hy) - 1 / AGE_SCALE) < 1e-6
+  assert abs(at(0, hx, hy) - 0.1) < 1e-6 and abs(at(4, hx, hy) - 2 / AGE_SCALE) < 1e-6
+  assert all(at(3, x, y) == 1 for x in range(VIEW[0]) for y in range(VIEW[1]))
+  e = m.read(torch.tensor([[3, 0]]))[0]
+  assert at(3, VIEW[0] - 1, hy) == 0 and e[3, VIEW[1] * TILE:].sum() == 0  # 처음 보는 줄, 인벤토리 줄
+
+
+def test_tile_all_memory_uses_recent_frames_with_clamped_age():
+  from src.models.memory import AGE_SCALE, FrameMemory
+  from src.env import TILE, VIEW
+  m = FrameMemory('aligned', exclude_last=4, rule='tile_all')
+  m.write(torch.full((1, 3, 72, 72), 0.1), torch.tensor([[1, 0]]))
+  m.write(torch.full((1, 3, 72, 72), 0.2), torch.tensor([[0, 0]]))
+  e = m.read(torch.tensor([[0, 0]]))[0]
+  x, y = VIEW[0] // 2 + 1, VIEW[1] // 2
+  assert abs(e[0, y * TILE, x * TILE].item() - 0.2) < 1e-6   # 최근 프레임도 검색
+  assert abs(e[4, y * TILE, x * TILE].item() - 5 / AGE_SCALE) < 1e-6  # 나이는 5로 제한

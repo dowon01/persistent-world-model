@@ -47,6 +47,9 @@ def load_model(spec, dev):
   ck = torch.load(spec, map_location=dev)
   net = build_model(ck['cfg']).to(dev).eval()
   net.load_state_dict(ck['net'])
+  from src.models.diffusion import EDMDenoiser
+  if isinstance(net, EDMDenoiser):  # 확률적 생성: 평가가 재현되도록 샘플링 난수를 고정
+    net.generator = torch.Generator(device=dev).manual_seed(0)
   return wrap_model(net, ck['cfg']), ck['cfg']['name'], f"{ck['cfg']['name']}@{ck['step']}", ck['cfg']['seed']
 
 
@@ -129,6 +132,8 @@ def main():
   p.add_argument('--gif_dir', default=None, help='실패/성공 예시 GIF 저장 위치')
   p.add_argument('--oracle_pos', action='store_true', help='memory 모델에 실제 위치를 준다 (상한선 분석용)')
   p.add_argument('--retrieval', default=None, help="memory 검색 규칙 덮어쓰기 (예: recent, 진단용)")
+  p.add_argument('--steps', type=int, default=None, help='diffusion 생성 스텝 수 덮어쓰기')
+  p.add_argument('--pos_rule', default=None, choices=['shift', 'walkable'], help='memory 위치 추정 규칙 덮어쓰기')
   p.add_argument('--start', default='after', choices=['after', 'before'],
                  help='after (주 지표): 변화 직후 프레임까지 실제. before (보조): 변화 직전에서 끊어 설치·채집도 모델이 그린다')
   args = p.parse_args()
@@ -138,6 +143,12 @@ def main():
     assert hasattr(model, 'use_oracle'), 'oracle_pos는 memory 모델에만 의미가 있다'
     model.use_oracle = True
     name, cfg_name = name + '+oracle_pos', cfg_name + '+oracle_pos'
+  if args.steps:
+    model.net.steps = args.steps
+    name, cfg_name = name + f'+steps{args.steps}', cfg_name + f'+steps{args.steps}'
+  if args.pos_rule:
+    model.pos_rule = args.pos_rule
+    name, cfg_name = name + f'+pos_{args.pos_rule}', cfg_name + f'+pos_{args.pos_rule}'
   if args.retrieval:
     model.retrieval = args.retrieval
     name, cfg_name = name + f'+ret_{args.retrieval}', cfg_name + f'+ret_{args.retrieval}'

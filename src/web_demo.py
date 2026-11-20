@@ -1,6 +1,7 @@
 """브라우저 플레이 데모.
 
 python src/web_demo.py                      # 기본: 실제 Crafter | baseline_v2 | memory_aligned_v3
+python src/web_demo.py --models outputs/memory_aligned_v3/last.pt outputs/diffusion_memory_v3/last.pt  # 결정론 vs diffusion
 python src/web_demo.py --models outputs/baseline/last.pt outputs/memory_aligned/last.pt --port 8765
 → VS Code가 포트를 자동 포워딩. 브라우저에서 http://localhost:8765
 
@@ -42,6 +43,10 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Neural Crafter
 <div class="info" id="status">loading…</div>
 <div class="info"><kbd>WASD</kbd> 이동 · <kbd>Space</kbd> do · <kbd>1</kbd> 돌 <kbd>2</kbd> table <kbd>3</kbd> furnace
  <kbd>4</kbd> plant · <kbd>5~0</kbd> 제작 · <kbd>N</kbd> noop · <kbd>R</kbd> 처음부터 · <kbd>G</kbd> 녹화 (GIF 저장)</div>
+<div class="info">
+ <button data-k="w">W 위</button> <button data-k="a">A 왼쪽</button> <button data-k="s">S 아래</button> <button data-k="d">D 오른쪽</button>
+ <button data-k=" ">Space do</button> <button data-k="1">1 돌</button> <button data-k="2">2 table</button> <button data-k="n">N noop</button> <button data-k="r">R 처음부터</button>
+</div>
 <script>
 let busy=false;
 function render(d){
@@ -55,9 +60,17 @@ function render(d){
 }
 async function send(key){ if(busy) return; busy=true;
   try{const r=await fetch('/key',{method:'POST',body:JSON.stringify({key})}); render(await r.json());}
+  catch(err){document.getElementById('status').textContent='서버 연결 실패: '+err;}
   finally{busy=false;} }
-document.addEventListener('keydown',e=>{const k=e.key===' '?' ':e.key.toLowerCase();
-  if('wasd 1234567890nrg'.includes(k)&&k.length===1){e.preventDefault();send(k);}});
+// e.key는 입력기 언어에 따라 달라진다 (한글 입력이면 a가 'ㅁ'). 물리 키 위치인 e.code로 판별한다
+function keyOf(e){const c=e.code||'';
+  if(c==='Space') return ' ';
+  if(/^Key[A-Z]$/.test(c)) return c[3].toLowerCase();
+  if(/^(Digit|Numpad)[0-9]$/.test(c)) return c[c.length-1];
+  return e.key===' '?' ':(e.key||'').toLowerCase();}
+document.addEventListener('keydown',e=>{const k=keyOf(e);
+  if(k.length===1&&'wasd 1234567890nrg'.includes(k)){e.preventDefault();send(k);}});
+document.querySelectorAll('button[data-k]').forEach(b=>b.addEventListener('click',()=>{send(b.dataset.k);b.blur();}));
 send('');
 </script></body></html>"""
 
@@ -70,8 +83,13 @@ def png_b64(img, scale=1):
 
 class Demo:
 
-  def __init__(self, specs, seed, K, dev):
+  def __init__(self, specs, seed, K, dev, retrieval=None):
     self.models = [load_model(s, dev)[:2] for s in specs]  # (WorldModel, 이름)
+    for m, _ in self.models:
+      if hasattr(m, 'pos_rule'):
+        m.pos_rule = 'robust'  # 플레이는 폐루프와 같다: 모델 세계에서 위치를 판정
+        if retrieval:
+          m.retrieval = retrieval
     self.seed, self.K, self.dev = seed, K, dev
     self.lock = threading.Lock()
     self.recording, self.rec = False, []
@@ -130,9 +148,10 @@ def main():
   p.add_argument('--seed', type=int, default=2_000_000)
   p.add_argument('--context', type=int, default=16, help='처음에 실제 Crafter로 채울 프레임 수')
   p.add_argument('--port', type=int, default=8765)
+  p.add_argument('--retrieval', default=None, help='memory 검색 규칙 덮어쓰기 (예: tile)')
   args = p.parse_args()
   dev = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-  demo = Demo(args.models, args.seed, args.context, dev)
+  demo = Demo(args.models, args.seed, args.context, dev, args.retrieval)
 
   class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
