@@ -195,3 +195,45 @@ class FrameMemory:
     age = (len(self.frames) - idx).float()
     return make_condition(self.mode, frames, src, query, age, has)
 
+
+
+def tile_composite_seq(frames, pos, query, first=False):
+  """학습용 (Phase 3, RSSM + 메모리): 시퀀스의 모든 시점에 대해 칸별 최신 합성을 한 번에 만든다.
+
+  시점 t의 메모리 = 프레임 0..t−1 중, query[t] 시야의 칸마다 그 칸을 본 가장 최근 프레임의 8×8 패치.
+  FrameMemory(rule='tile', exclude_last=0)를 매 시점 읽은 것과 같다 (tests/test_smoke.py에서 확인).
+  평가와 달리 최근 프레임 제외·나이 하한이 없다: RSSM은 context 개념이 없고, 학습 때부터 모든 나이를 본다.
+  frames [B, T, 3, H, W], pos [B, T, 2] (실제 위치), query [B, T, 2] (시점 t 프레임의 예상 위치)
+  반환 [B, T, 5, H, W] = [RGB·mask, mask, 나이·mask]. t = 0은 비어 있다.
+  first = True: 가장 최근 대신 그 칸을 처음 본 프레임 (메모리 오염 흉내용 '더 오래된 모습').
+  """
+  B, T = frames.shape[:2]
+  dev, dt = frames.device, frames.dtype
+  vx, vy = VIEW
+  s = query[:, :, None] - pos[:, None]                                    # [B, Tq, Ts, 2]
+  ty, tx = torch.meshgrid(torch.arange(vy, device=dev), torch.arange(vx, device=dev), indexing='ij')
+  sx, sy = tx + s[..., 0, None, None], ty + s[..., 1, None, None]         # [B, Tq, Ts, vy, vx]
+  past = torch.arange(T, device=dev)[None, :] < torch.arange(T, device=dev)[:, None]   # [Tq, Ts] 소스 < 시점
+  seen = (sx >= 0) & (sx < vx) & (sy >= 0) & (sy < vy) & ~((sx == vx // 2) & (sy == vy // 2)) & past[None, :, :, None, None]
+  order = torch.arange(1, T + 1, device=dev).view(1, 1, T, 1, 1)
+  if first:
+    order = T + 1 - order                                                 # 가장 이른 소스가 가장 큰 점수
+  best, last = (seen * order).max(2)                                      # [B, Tq, vy, vx]
+  has = best > 0
+  src_x = sx.gather(2, last[:, :, None])[:, :, 0].clamp(0, vx - 1)
+  src_y = sy.gather(2, last[:, :, None])[:, :, 0].clamp(0, vy - 1)
+  px = torch.arange(TILE, device=dev)
+  Y = (src_y[..., None] * TILE + px)[..., None]                           # [B, Tq, vy, vx, TILE, 1]
+  X = (src_x[..., None] * TILE + px)[..., None, :]                        # [B, Tq, vy, vx, 1, TILE]
+  b = torch.arange(B, device=dev).view(B, 1, 1, 1, 1, 1)
+  patch = frames[b, last[..., None, None], :, Y, X]                       # [B, Tq, vy, vx, TILE, TILE, 3]
+  out = torch.zeros(B, T, 5, H, W, device=dev, dtype=dt)
+  out[:, :, :3, :vy * TILE, :vx * TILE] = patch.permute(0, 1, 6, 2, 4, 3, 5).reshape(B, T, 3, vy * TILE, vx * TILE)
+  up = lambda m: m.repeat_interleave(TILE, 1).repeat_interleave(TILE, 2)  # noqa: E731  [B·T, vy, vx] → 픽셀
+  mask = up(has.flatten(0, 1).to(dt)).view(B, T, vy * TILE, vx * TILE)
+  age = ((torch.arange(T, device=dev).view(1, T, 1, 1) - last).clamp(min=1).to(dt) / AGE_SCALE).clamp(max=1)
+  age = up(age.flatten(0, 1)).view(B, T, vy * TILE, vx * TILE)
+  out[:, :, 3, :vy * TILE, :vx * TILE] = mask
+  out[:, :, 4, :vy * TILE, :vx * TILE] = age * mask
+  out[:, :, :3] *= out[:, :, 3:4]
+  return out

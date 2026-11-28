@@ -26,7 +26,7 @@ import torch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from src.dataset import FrameDataset  # noqa: E402
 from src.env import A, CrafterEnv, MOVES, VIEW, tile_patch, world_to_tile  # noqa: E402
-from src.eval_revisit import load_model, load_scenarios  # noqa: E402
+from src.eval_revisit import init_state, load_model, load_scenarios  # noqa: E402
 from src.models.memory_model import estimate_move_robust, estimate_move_walkable  # noqa: E402
 from src.rollout import to_uint8  # noqa: E402
 from src.tiles import TileClassifier  # noqa: E402
@@ -128,7 +128,7 @@ def run_group(model, scs, K, dev, clf):
   """같은 N의 시나리오 묶음을 lockstep으로 진행."""
   ctx = np.stack([s['frames'][int(s['change_idx']) - K + 1:int(s['change_idx']) + 1] for s in scs])
   ctx = FrameDataset.to_float(torch.from_numpy(ctx).to(dev))
-  state = model.init_context(ctx)
+  state = init_state(model, ctx, scs, [int(s['change_idx']) for s in scs], K, dev)
   prev = ctx[:, -1]
   walkers = [Walker(s, i) for i, s in enumerate(scs)]
   limit = LEAVE_LIMIT + int(scs[0]['N']) + RETURN_LIMIT + 2

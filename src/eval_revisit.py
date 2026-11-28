@@ -62,6 +62,15 @@ def load_scenarios(d):
   return out
 
 
+def init_state(model, ctx, scs, last_idx, K, dev):
+  """context로 시작 상태를 만든다. RSSM은 context 프레임 사이 실제 행동도 넣는다 (action[t]: frame t → t+1).
+  last_idx: 시나리오마다 context 마지막 프레임 번호."""
+  if not hasattr(model, 'observe_step'):
+    return model.init_context(ctx)
+  ca = np.stack([s['actions'][i - K + 1:i] for s, i in zip(scs, last_idx)]).astype(np.int64)
+  return model.init_context(ctx, torch.from_numpy(ca).to(dev))
+
+
 @torch.no_grad()
 def run_batch(model, scs, K, dev):
   """시나리오 묶음 rollout. 반환: 각 시나리오의 예측 프레임 uint8 [T, H, W, 3] (index 0 = start_idx+1)."""
@@ -77,7 +86,8 @@ def run_batch(model, scs, K, dev):
       p = s['player_pos'][s['start_idx'] - K + 1:s['final_idx'] + 1].astype(np.int64)
       pos[i, :len(p)], pos[i, len(p):] = p, p[-1]
     model.oracle_pos = torch.from_numpy(pos).to(dev)
-  state = model.init_context(FrameDataset.to_float(torch.from_numpy(ctx).to(dev)))
+  ctx = FrameDataset.to_float(torch.from_numpy(ctx).to(dev))
+  state = init_state(model, ctx, scs, [int(s['start_idx']) for s in scs], K, dev)
   acts = torch.from_numpy(acts).to(dev)
   preds = []
   for t in range(T):
@@ -132,6 +142,7 @@ def main():
   p.add_argument('--gif_dir', default=None, help='실패/성공 예시 GIF 저장 위치')
   p.add_argument('--oracle_pos', action='store_true', help='memory 모델에 실제 위치를 준다 (상한선 분석용)')
   p.add_argument('--retrieval', default=None, help="memory 검색 규칙 덮어쓰기 (예: recent, 진단용)")
+  p.add_argument('--mem_off', action='store_true', help='RSSM+메모리 모델의 메모리를 0으로 (prior 손실 효과 분리용)')
   p.add_argument('--steps', type=int, default=None, help='diffusion 생성 스텝 수 덮어쓰기')
   p.add_argument('--pos_rule', default=None, choices=['shift', 'walkable'], help='memory 위치 추정 규칙 덮어쓰기')
   p.add_argument('--start', default='after', choices=['after', 'before'],
@@ -149,6 +160,9 @@ def main():
   if args.pos_rule:
     model.pos_rule = args.pos_rule
     name, cfg_name = name + f'+pos_{args.pos_rule}', cfg_name + f'+pos_{args.pos_rule}'
+  if args.mem_off:
+    model.mem_off = True
+    name, cfg_name = name + '+mem_off', cfg_name + '+mem_off'
   if args.retrieval:
     model.retrieval = args.retrieval
     name, cfg_name = name + f'+ret_{args.retrieval}', cfg_name + f'+ret_{args.retrieval}'

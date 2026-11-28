@@ -1,0 +1,31 @@
+# Phase 3-A 재학습: rssm_v2 + DreamerV3 설정 (2026-11-24 사용자 확인, 진단 결과 B안).
+# 바뀌는 것: grad clip 1000, KL을 dyn 0.5 / rep 0.1로 분리, free bits 1.0 nat (변수 64개 합 기준), unimix 1%.
+# KL 단위가 변수 합으로 바뀌므로 복원 손실도 V3처럼 픽셀 합([0,1] 기준)으로 맞춘다. 나머지(구조·데이터·바뀐 칸 가중치·lr·스텝)는 v2와 같다
+name: rssm_v3
+data_dir: data/train
+out_dir: outputs/rssm_v3
+seed: 0
+model:
+  type: rssm
+  context: 16
+  rssm: {stoch: 64, discrete: 32, determ: 512, hidden: 512, embed: 1024, unimix: 0.01}
+train:
+  steps: 70000
+  batch: 32
+  seq_len: 50
+  lr: 2.0e-4
+  grad_clip: 1000.0     # V3 값. 픽셀 합 손실이라 그래디언트 노름이 수백 (overfit 300~490) → 100이면 매 스텝 잘린다
+  kl_mode: v3
+  obs_weight: 1.0       # V3 image loss scale
+  kl_dyn: 0.5
+  kl_rep: 0.1
+  free_bits: 1.0
+  mix: {all: 0.5, inter_ok: 0.3, inter_fail: 0.2}
+  change_weight: 10.0
+  log_every: 100
+  eval_every: 2000
+  ckpt_every: 2000
+eval:
+  horizons: [1, 5, 10, 20, 50]
+  rollout_len: 50
+  num_rollouts: 64

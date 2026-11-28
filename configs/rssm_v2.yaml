@@ -1,0 +1,30 @@
+# Phase 3-A: RSSM (~/dev/dreamer에서 이식). 과거 저장 방식만 프레임 context → recurrent 상태로 교체.
+# 데이터·바뀐 칸 가중치는 baseline_v2와 같은 정의. 손실 계수와 KL 설정은 dreamer 원본 값. 학습 시간은 Phase 1·2 모델(약 4시간)에 맞춘다
+name: rssm_v2
+data_dir: data/train
+out_dir: outputs/rssm_v2
+seed: 0
+model:
+  type: rssm
+  context: 16           # 평가 때 받는 실제 프레임 수 (모두 posterior로 걸러 상태를 만든다)
+  rssm: {stoch: 64, discrete: 32, determ: 512, hidden: 512, embed: 1024}
+train:
+  steps: 70000          # 1배치 5.1 it/s 측정 → 약 4시간 (Phase 1·2 학습 시간과 맞춤)
+  batch: 32
+  seq_len: 50
+  lr: 2.0e-4
+  grad_clip: 100.0
+  obs_weight: 10.0      # dreamer OBS_WEIGHT
+  obs_std: 0.1          # dreamer 디코더 Normal(x̂, 0.1)
+  kl_alpha: 0.8         # KL balancing (prior 쪽 80%)
+  free_bits: 0.1
+  kl_weight: 1.0
+  mix: {all: 0.5, inter_ok: 0.3, inter_fail: 0.2}   # 상호작용이 들어간 구간 비율
+  change_weight: 10.0   # w = 1 + λ·(바뀐 칸, 성공 시 인벤토리 줄). baseline_v2와 같음
+  log_every: 100
+  eval_every: 2000
+  ckpt_every: 2000
+eval:
+  horizons: [1, 5, 10, 20, 50]
+  rollout_len: 50
+  num_rollouts: 64

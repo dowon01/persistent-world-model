@@ -37,6 +37,9 @@ def device():
 
 def build_model(cfg):
   m = cfg['model']
+  if m.get('type') == 'rssm':  # Phase 3: 학습은 src/train_rssm.py
+    from src.models.rssm import RSSMNet
+    return RSSMNet(**m['rssm'])
   extra = CHANNELS[m['memory']['mode']] if m.get('memory') else 0
   diff = m.get('diffusion')  # Phase 2: 같은 UNet을 EDM denoiser로 감싼다 (노이즈 섞인 다음 프레임 3채널 추가 입력)
   net = UNet(context=m['context'], channels=tuple(m['channels']), blocks=m['blocks'], cond_dim=m['cond_dim'],
@@ -47,6 +50,11 @@ def build_model(cfg):
 def wrap_model(net, cfg, oracle_pos=None):
   """학습된 net → WorldModel (평가·데모 공용)."""
   m = cfg['model']
+  if m.get('type') == 'rssm':
+    from src.models.rssm import RSSMMemoryWorldModel, RSSMWorldModel
+    if m['rssm'].get('mem_channels'):
+      return RSSMMemoryWorldModel(net, oracle_pos=oracle_pos)
+    return RSSMWorldModel(net)
   if m.get('memory'):
     # 평가·데모 검색 규칙 기본값 = tile_all (2026-11-05, Phase 2 결과). raw 입력은 칸별 합성을 지원하지 않아 recent.
     # Phase 1 수치 재현은 --retrieval recent. v2·v3는 학습도 recent, v1 memory 모델만 overlap 규칙으로 학습했다.

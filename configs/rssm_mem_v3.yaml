@@ -1,0 +1,31 @@
+# Phase 3-A 추천 7: rssm_v3 + 칸별 메모리 (2026-11-24 사용자 확인: ①A 디코더 72×72에 메모리, ②a 시퀀스 안 합성, β prior 복원 손실, 4시간).
+# rssm_v3와 다른 것: mem_channels 5, train.memory, 스텝 수. 디코더를 두 번 돌려 2.08 it/s (배치 32) → 4시간 = 30,000스텝.
+name: rssm_mem_v3
+data_dir: data/train
+out_dir: outputs/rssm_mem_v3
+seed: 0
+model:
+  type: rssm
+  context: 16
+  rssm: {stoch: 64, discrete: 32, determ: 512, hidden: 512, embed: 1024, unimix: 0.01, mem_channels: 5}
+train:
+  steps: 30000         # 2.08 it/s × 4h. rssm_v3는 5.1 it/s × 70,000
+  batch: 32
+  seq_len: 50
+  lr: 2.0e-4
+  grad_clip: 1000.0     # V3 값. 픽셀 합 손실이라 그래디언트 노름이 수백 (overfit 300~490) → 100이면 매 스텝 잘린다
+  kl_mode: v3
+  obs_weight: 1.0       # V3 image loss scale
+  kl_dyn: 0.5
+  kl_rep: 0.1
+  free_bits: 1.0
+  mix: {all: 0.5, inter_ok: 0.3, inter_fail: 0.2}
+  change_weight: 10.0
+  memory: {drop: 0.2, prior_recon: true}   # drop = Phase 1 memory와 같음
+  log_every: 100
+  eval_every: 2000
+  ckpt_every: 1000      # WSL 중단 대비
+eval:
+  horizons: [1, 5, 10, 20, 50]
+  rollout_len: 50
+  num_rollouts: 64

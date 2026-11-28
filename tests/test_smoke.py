@@ -139,3 +139,78 @@ def test_tile_all_memory_uses_recent_frames_with_clamped_age():
   x, y = VIEW[0] // 2 + 1, VIEW[1] // 2
   assert abs(e[0, y * TILE, x * TILE].item() - 0.2) < 1e-6   # 최근 프레임도 검색
   assert abs(e[4, y * TILE, x * TILE].item() - 5 / AGE_SCALE) < 1e-6  # 나이는 5로 제한
+
+
+def test_rssm_interface():
+  from src.train import build_model, wrap_model
+  cfg = {'model': {'type': 'rssm', 'rssm': dict(stoch=8, discrete=4, determ=32, hidden=32, embed=64)}}
+  net = build_model(cfg)
+  x = torch.rand(2, 5, 3, 72, 72) * 2 - 1
+  a = torch.randint(0, 17, (2, 5))
+  a[:, 0] = -1
+  hs, zs, prior, post = net.observe(x, a)
+  assert hs.shape == (2, 5, 32) and zs.shape == (2, 5, 32) and prior.shape == post.shape == (2, 5, 32)
+  assert torch.allclose(zs.detach().view(2, 5, 8, 4).sum(-1), torch.ones(2, 5, 8))  # categorical one-hot
+  model = wrap_model(net, cfg)
+  pred = rollout(model, x[:, :3], a[:, 3:].clamp(min=0))
+  assert pred.shape == (2, 2, 3, 72, 72) and pred.abs().max() <= 1
+
+
+def test_tile_composite_seq_matches_frame_memory():
+  """학습용 일괄 합성 == 평가용 FrameMemory(rule='tile', 제외 없음)를 시점마다 읽은 것."""
+  from src.models.memory import FrameMemory, tile_composite_seq
+  g = torch.Generator().manual_seed(0)
+  B, T = 2, 7
+  frames = torch.rand(B, T, 3, 72, 72, generator=g) * 2 - 1
+  steps = torch.randint(-1, 2, (B, T, 2), generator=g)
+  pos = steps.cumsum(1)
+  query = pos + torch.randint(-1, 2, (B, T, 2), generator=g)
+  seq = tile_composite_seq(frames, pos, query)
+  assert seq[:, 0].abs().max() == 0
+  for t in range(1, T):
+    mem = FrameMemory('aligned', exclude_last=0, rule='tile')
+    for i in range(t):
+      mem.write(frames[:, i], pos[:, i])
+    assert torch.allclose(seq[:, t], mem.read(query[:, t]), atol=1e-6), t
+
+
+def test_corrupt_memory():
+  """1안 오염: 나이 ≤ max_age인 칸만 바뀌고, mask·나이 채널과 나머지 칸은 그대로. p=1, old_frac=1이면 대상 칸 = 처음 본 모습."""
+  from src.models.memory import tile_composite_seq
+  from src.train_rssm import corrupt_memory
+  from src.env import TILE
+  g = torch.Generator().manual_seed(0)
+  B, T = 2, 12
+  frames = torch.rand(B, T, 3, 72, 72, generator=g) * 2 - 1
+  pos = torch.randint(-1, 2, (B, T, 2), generator=g).cumsum(1)
+  query = pos + torch.randint(-1, 2, (B, T, 2), generator=g)
+  mem, old = tile_composite_seq(frames, pos, query), tile_composite_seq(frames, pos, query, first=True)
+  assert torch.equal(mem[:, :, 3:4], old[:, :, 3:4])  # 본 적 있는 칸은 같다
+  out = corrupt_memory(mem, old, p=1.0, max_age=3, old_frac=1.0)
+  assert torch.equal(out[:, :, 3:], mem[:, :, 3:])
+  age = (mem[:, :, 4, ::TILE, ::TILE] * 64).round()  # [B, T, 9, 9] (아래 두 줄은 인벤토리, mask 0)
+  young = (mem[:, :, 3, ::TILE, ::TILE] > 0) & (age <= 3)
+  up = lambda m: m.repeat_interleave(TILE, -2).repeat_interleave(TILE, -1)[:, :, None]  # noqa: E731
+  y = up(young).expand_as(mem[:, :, :3])
+  assert torch.equal(out[:, :, :3][y], old[:, :, :3][y])
+  assert torch.equal(out[:, :, :3][~y], mem[:, :, :3][~y])
+  assert young.any() and (~young & (mem[:, :, 3, ::TILE, ::TILE] > 0)).any()
+  out0 = corrupt_memory(mem, old, p=0.0, max_age=3, old_frac=0.5)
+  assert torch.equal(out0, mem)
+
+
+def test_rssm_memory_model():
+  from src.train import build_model, wrap_model
+  from src.models.rssm import RSSMMemoryWorldModel
+  cfg = {'model': {'type': 'rssm', 'rssm': dict(stoch=8, discrete=4, determ=32, hidden=32, embed=64, mem_channels=5)}}
+  net = build_model(cfg)
+  x = torch.rand(2, 5, 3, 72, 72) * 2 - 1
+  hs, zs, _, _ = net.observe(x, torch.full((2, 5), -1))
+  assert net.decode(hs[:, 0], zs[:, 0], torch.zeros(2, 5, 72, 72)).shape == (2, 3, 72, 72)
+  assert net.decode(hs[:, 0], zs[:, 0]).shape == (2, 3, 72, 72)  # 메모리 없음 = 0 입력
+  model = wrap_model(net, cfg)
+  assert isinstance(model, RSSMMemoryWorldModel)
+  state = model.init_context(x[:, :3], torch.zeros(2, 2, dtype=torch.long))
+  f, state = model.step(state, torch.tensor([1, 2]))
+  state = model.observe_step(state, torch.tensor([3, 4]), x[:, 3])
+  assert f.shape == (2, 3, 72, 72) and state['pos'].shape == (2, 2) and len(state['mem'].frames) == 5
