@@ -1,0 +1,21 @@
+# Phase 4-D: miner latent action 모델. 4-B lam_16과 같은 설계 (src/models/lam.py), 데이터만 miner 칸 단위 VQ 토큰 (vqvae_miner_patch).
+# lam_miner_8 / lam_miner_16은 코드 수 외 모든 설정이 같다. 선택은 src/train_lam_procgen.py choose.
+name: lam_miner_16
+data_dir: data/procgen_miner
+out_dir: outputs/lam_miner_16
+seed: 0
+model:
+  token_dir: data/procgen_miner_tokens_fp32   # FP32 고정 인코딩 (VQVAE.encode)
+  vocab: 512
+  lam: {codes: 16, dim: 256, layers: 4, heads: 8, code_dim: 32}
+train:
+  steps: 45000
+  batch: 256
+  lr: 3.0e-4
+  warmup: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0
+  change_weight: 10.0   # w = 1 + λ·[x_t ≠ x_{t+1}] (4-B lam_8·16과 같음, 정규화 없음 — 4-B 대조 실험에서 정규화 효과 없음)
+  log_every: 200
+  eval_every: 5000
+  ckpt_every: 1000

@@ -1,4 +1,4 @@
-# Phase 3 1안 (2026-11-26 사용자 확인): rssm_mem_v3 + 메모리 오염 흉내. 진단: 상상 프레임이 나이 1 메모리로 되먹임되어 되돌림이 굳어짐.
+# Phase 3: rssm_mem_v3 + 메모리 오염 흉내. 진단: 상상 프레임이 나이 1 메모리로 되먹임되어 되돌림이 굳어짐.
 # rssm_mem_v3와 다른 것: train.memory.corrupt 하나 (prior 복원 쪽 메모리만). 학습 시간·스텝 수 같음.
 name: rssm_mem_corrupt_v3
 data_dir: data/train

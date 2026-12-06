@@ -1,0 +1,14 @@
+# Phase 4-D 토크나이저: vqvae_miner와 같고 encoder만 칸 단위 (이웃 칸을 보지 않음 → 이동해도 같은 칸 = 같은 토큰).
+name: vqvae_miner_patch
+data_dir: data/procgen_miner
+out_dir: outputs/vqvae_miner_patch
+token_dir: data/procgen_miner_tokens_fp32   # FP32 고정 인코딩 (VQVAE.encode)
+seed: 0
+model: {codes: 512, dim: 64, hidden: 128, res_hidden: 64, res_layers: 2, beta: 0.25, encoder: patch}
+train:
+  steps: 40000
+  batch: 128
+  lr: 2.0e-4
+  log_every: 100
+  eval_every: 5000
+  ckpt_every: 1000

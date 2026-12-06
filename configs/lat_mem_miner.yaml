@@ -1,0 +1,25 @@
+# Phase 4-D: miner 토큰 dynamics. 주 모델: latent (lam_miner_chosen = lam_miner_16, 효과 기준 대응표) + memory.
+# 세 모델 (lat_mem_miner / lat_miner / token_mem_miner)은 행동 입력과 memory 유무 외 모든 설정이 같다.
+name: lat_mem_miner
+data_dir: data/procgen_miner
+out_dir: outputs/lat_mem_miner
+seed: 0
+model:
+  token_dir: data/procgen_miner_tokens_fp32   # FP32 고정 인코딩 (VQVAE.encode)
+  vq_dir: outputs/vqvae_miner_patch
+  vocab: 512
+  context: 4
+  latent: {dir: outputs/lam_miner_chosen}
+  memory: {drop: 0.2, pos_rule: pixel}   # 학습 memory 위치도 복원 프레임 픽셀 판정 (학습 = 평가)
+  transformer: {dim: 384, layers: 10, heads: 8, steps: 8}
+train:
+  steps: 90000
+  batch: 64
+  lr: 3.0e-4
+  warmup: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0
+  ctx_noise: 0.05
+  log_every: 100
+  eval_every: 5000
+  ckpt_every: 1000

@@ -1,0 +1,26 @@
+# Phase 4-D: miner 토큰 dynamics, latent + 위치 없는 memory (latent embedding key). lat_mem_miner와 memory key만 다르다.
+name: lat_embmem_miner
+data_dir: data/procgen_miner
+out_dir: outputs/lat_embmem_miner
+seed: 0
+model:
+  token_dir: data/procgen_miner_tokens_fp32   # FP32 고정 인코딩 (VQVAE.encode)
+  vq_dir: outputs/vqvae_miner_patch
+  vocab: 512
+  context: 4
+  latent: {dir: outputs/lam_miner_chosen}
+  # 위치 없는 memory. key = VQ 코드 벡터 평균, cosine 상위 64장 → 토큰 격자 정합 (일치율 ≥ 0.7) → 칸마다 최근 프레임.
+  # topk·문턱·sim_round는 val 실제 프레임 읽기 점검으로 정함 (다음 실제 토큰 일치 0.894 vs 위치 memory 0.890, 나이>8 칸 0.02). pos_rule은 정합 점검 통계에만 쓴다.
+  memory: {drop: 0.2, key: embed, pos_rule: pixel, embed: {topk: 64, min_match: 0.7, sim_round: 0.01}}
+  transformer: {dim: 384, layers: 10, heads: 8, steps: 8}
+train:
+  steps: 90000
+  batch: 64
+  lr: 3.0e-4
+  warmup: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0
+  ctx_noise: 0.05
+  log_every: 100
+  eval_every: 5000
+  ckpt_every: 1000

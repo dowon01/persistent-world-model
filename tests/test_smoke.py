@@ -175,7 +175,7 @@ def test_tile_composite_seq_matches_frame_memory():
 
 
 def test_corrupt_memory():
-  """1안 오염: 나이 ≤ max_age인 칸만 바뀌고, mask·나이 채널과 나머지 칸은 그대로. p=1, old_frac=1이면 대상 칸 = 처음 본 모습."""
+  """메모리 오염 흉내: 나이 ≤ max_age인 칸만 바뀌고, mask·나이 채널과 나머지 칸은 그대로. p=1, old_frac=1이면 대상 칸 = 처음 본 모습."""
   from src.models.memory import tile_composite_seq
   from src.train_rssm import corrupt_memory
   from src.env import TILE
@@ -214,3 +214,137 @@ def test_rssm_memory_model():
   f, state = model.step(state, torch.tensor([1, 2]))
   state = model.observe_step(state, torch.tensor([3, 4]), x[:, 3])
   assert f.shape == (2, 3, 72, 72) and state['pos'].shape == (2, 2) and len(state['mem'].frames) == 5
+
+
+def test_tile_map_memory_matches_bruteforce():
+  """TileMapMemory 읽기 = 칸마다 그 칸을 본 가장 최근 프레임의 토큰 (플레이어 칸 제외), 나이 = 지금 − 본 시각."""
+  from src.models.token_wm import TileMapMemory, NV
+  from src.env import VIEW, VIEW_OFFSET
+  g = torch.Generator().manual_seed(0)
+  B, T, V = 2, 9, 20
+  toks = torch.randint(0, V, (B, T, 81), generator=g)
+  pos = torch.randint(-1, 2, (B, T, 2), generator=g).cumsum(1)
+  mem = TileMapMemory(B, V, 'cpu', size=64)
+  for t in range(T):
+    mem.write(toks[:, t], pos[:, t])
+    q = pos[:, t] + torch.randint(-1, 2, (B, 2), generator=g)
+    tok, age, _ = mem.read(q)
+    for b in range(B):
+      for i in range(NV):
+        w = q[b] + torch.tensor([i % VIEW[0], i // VIEW[0]]) - torch.as_tensor(VIEW_OFFSET)
+        exp_tok, exp_age = V, 0
+        for s in range(t, -1, -1):
+          u = w - pos[b, s] + torch.as_tensor(VIEW_OFFSET)
+          if 0 <= u[0] < VIEW[0] and 0 <= u[1] < VIEW[1] and not (u[0] == VIEW[0] // 2 and u[1] == VIEW[1] // 2):
+            exp_tok, exp_age = int(toks[b, s, int(u[1]) * VIEW[0] + int(u[0])]), t + 1 - s
+            break
+        assert (int(tok[b, i]), int(age[b, i])) == (exp_tok, exp_age), (t, b, i)
+
+
+def test_token_model_and_precompute():
+  """TokenDynamics 모양·손실·생성, 메모리 사전 계산 = 평가 경로(TileMapMemory를 순서대로 쓰고 읽기)."""
+  from src.models.token_wm import TokenDynamics, TileMapMemory, TokenMemoryWorldModel
+  from src.models.memory_model import action_delta
+  from src.train_token import TokenDataset
+  from src.tokenizer import TileTokenizer
+  g = torch.Generator().manual_seed(0)
+  V = 12
+  net = TokenDynamics(V, context=3, dim=32, layers=2, heads=4, memory=True, steps=4)
+  ctx = torch.randint(0, V, (2, 3, 81), generator=g)
+  tgt = torch.randint(0, V, (2, 81), generator=g)
+  mem = (torch.randint(0, V + 1, (2, 63), generator=g), torch.randint(0, 70, (2, 63), generator=g), torch.zeros(2, 63, dtype=torch.long))
+  loss, acc = net.loss(ctx, tgt, torch.tensor([1, 2]), mem, torch.ones(2, 81))
+  loss.backward()
+  assert torch.isfinite(loss) and net.mem_src.weight.grad is None
+  out = net.generate(ctx, torch.tensor([1, 2]), mem)
+  assert out.shape == (2, 81) and (out < V).all()
+  # 사전 계산 (에피소드 2개, 길이 다름)
+  ds = TokenDataset.__new__(TokenDataset)
+  ds.device = torch.device('cpu')
+  lens = [7, 4]
+  ds.obs = torch.randint(0, V, (sum(lens), 81), generator=g)
+  ds.actions = torch.randint(0, 17, (sum(lens),), generator=g)
+  ds.extra = {'player_pos': torch.randint(5, 9, (sum(lens), 2), generator=g)}
+  ds.episodes = [(0, 7), (7, 4)]
+  ds.precompute_memory(V, size=32)
+  for s0, L in ds.episodes:
+    m = TileMapMemory(1, V, 'cpu', size=32)
+    for t in range(L):
+      i = s0 + t
+      m.write(ds.obs[i:i + 1], ds.extra['player_pos'][i:i + 1])
+      tok, age, _ = m.read(ds.extra['player_pos'][i:i + 1] + action_delta(ds.actions[i:i + 1]))
+      assert torch.equal(tok[0], ds.mem_tok[i]) and torch.equal(age[0], ds.mem_age[i])
+  # WorldModel: 프레임 → 토큰 → 생성 → 프레임
+  cb = np.random.default_rng(0).integers(0, 255, (V, 192), dtype=np.uint8)
+  tz = TileTokenizer(cb)
+  ids = torch.randint(0, V, (2, 3, 9, 9), generator=g)
+  frames = tz.decode_torch(ids)
+  assert torch.equal(torch.from_numpy(tz.encode(((frames + 1) * 127.5).round().byte().movedim(-3, -1).numpy()).astype(np.int64)), ids)
+  wm = TokenMemoryWorldModel(net.eval(), tz)
+  st = wm.init_context(frames)
+  f, st = wm.step(st, torch.tensor([1, 3]))
+  assert f.shape == (2, 3, 72, 72) and st['mem'].t == 4
+
+
+def test_latent_action_model():
+  """LAM 기계 동작: 손실 역전파가 encoder까지 (straight-through), 코드 번호 범위, EMA 코드북 갱신, 죽은 코드 재사용, decoder가 latent를 씀.
+  '두 종류 전이가 다른 코드로 가는지'는 여기서 보지 않는다: 고정된 작은 샘플은 decoder가 외워 latent 없이도 맞히고,
+  작은 장난감에서는 latent 분리가 1,500스텝에도 일어나지 않는다 (실제 학습도 1,000스텝까지는 한 코드에 모임).
+  분리 자체는 실제 LAM 분석 (방향 순도)으로 확인한다."""
+  from src.models.lam import LatentActionModel
+  torch.manual_seed(0)
+  V = 10
+  net = LatentActionModel(V, codes=4, dim=32, layers=1, heads=4, code_dim=8)
+  x0 = torch.randint(0, V, (32, 81))
+  x1 = torch.where(torch.arange(32)[:, None] % 2 == 0, x0, (x0 + 1) % V)
+  e0 = net.vq.embed.clone()
+  loss, info = net.loss(x0, x1)
+  loss.backward()
+  assert net.enc_out[1].weight.grad.abs().sum() > 0                  # straight-through로 encoder까지
+  assert not torch.equal(e0, net.vq.embed)                           # EMA 갱신
+  net.vq.ema_size[0] = 0.0                                           # 죽은 코드 → 다음 배치 입력으로 재사용
+  net.loss(x0, x1)
+  assert net.vq.ema_size[0] == 1.0
+  z = net.infer(x0, x1)
+  assert z.shape == (32,) and z.min() >= 0 and z.max() < 4
+  net.eval()
+  q = torch.zeros(32, 8)
+  assert not torch.allclose(net.decode(x0, q), net.decode(x0, q + 1))  # decoder 출력이 latent에 따라 바뀜
+
+
+def test_latent_world_model_cond():
+  """4-B 래퍼: 실제 행동 → act2lat → dynamics, memory 위치는 lat2move의 이동 행동."""
+  from src.models.token_wm import TokenDynamics, TokenMemoryWorldModel
+  from src.tokenizer import TileTokenizer
+  from src.env import A
+  V = 12
+  net = TokenDynamics(V, context=2, dim=32, layers=1, heads=4, num_actions=4, memory=True, steps=2).eval()
+  cb = np.random.default_rng(0).integers(0, 255, (V, 192), dtype=np.uint8)
+  wm = TokenMemoryWorldModel(net, TileTokenizer(cb))
+  wm.act2lat = torch.zeros(17, dtype=torch.long)
+  wm.act2lat[A['move_left']] = 3
+  wm.lat2move = torch.tensor([A['noop'], A['noop'], A['noop'], A['move_left']])
+  lat, move = wm._cond(torch.tensor([A['move_left'], A['do']]))
+  assert lat.tolist() == [3, 0] and move.tolist() == [A['move_left'], A['noop']]
+  st = wm.init_context(TileTokenizer(cb).decode_torch(torch.randint(0, V, (2, 2, 9, 9))))
+  f, st = wm.step(st, torch.tensor([A['move_left'], A['do']]))
+  assert f.shape == (2, 3, 72, 72)
+
+
+def test_lam_change_norm():
+  """LAM norm 손실: 전이마다 바뀐 칸 가중치 합이 lam → 손으로 계산한 가중 CE와 같아야 한다."""
+  import torch.nn.functional as F
+  from src.models.lam import LatentActionModel
+  torch.manual_seed(0)
+  m = LatentActionModel(20, codes=4, dim=32, layers=1, heads=2, code_dim=8).eval()
+  x0 = torch.randint(0, 20, (3, 81))
+  x1 = x0.clone()
+  x1[0] = (x0[0] + 1) % 20                                           # 81칸 전부 바뀜
+  x1[1, 7] = (x0[1, 7] + 1) % 20                                     # 1칸만 바뀜 (전이 2는 안 바뀜)
+  loss, info = m.loss(x0, x1, 81.0, norm=True)
+  q, *_ = m.vq(m.encode(x0, x1))
+  ce = F.cross_entropy(m.decode(x0, q).float().transpose(1, 2), x1, reduction='none')
+  w = torch.ones(3, 81)
+  w[0] += 1.0                                                        # 81 / 81칸
+  w[1, 7] += 81.0                                                    # 81 / 1칸
+  assert torch.allclose(loss - info['commit'], (ce * w).sum() / w.sum(), atol=1e-5)

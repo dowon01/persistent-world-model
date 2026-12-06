@@ -7,7 +7,7 @@
   4. 체류: 시야 밖에 머무는 동안 무작위 이동 (타일이 다시 보이지 않는 이동만 고른다)
   5. 복귀: 성공한 이동을 역순으로 되돌려 변화 직후의 위치로 돌아온다
 
-N = 변경 타일이 연속으로 시야 밖에 있던 프레임 수 (결정 D4).
+N = 변경 타일이 연속으로 시야 밖에 있던 프레임 수.
   이탈이 끝난 프레임(1) + 체류 스텝 D + 체류 이동의 되돌리기 S = N 이 되도록 체류를 조절한다.
   (되돌리기 경로는 체류 때 지나간 위치를 다시 지나므로 그동안도 시야 밖이다.)
 
@@ -38,6 +38,51 @@ WALKABLE = {'grass', 'sand', 'path'}  # lava는 player가 걸을 수 있지만 �
 
 class Failed(Exception):
   pass
+
+
+# Phase 4-C: 편집한 맵. 변화 직후 시야 안 월드 타일을 실제로 바꾸고 시작 프레임을 다시 렌더링한다.
+# 이후 이탈·체류·복귀는 편집된 월드에서 실행·검증되므로 정답이 그대로 있다. 이미지 한 장(--context 1) 평가 전용:
+# 변화 프레임 이전 프레임들은 편집 전 월드라 context ≥ 2로 쓰면 안 된다.
+#   b (학습에 드문 배치): ring = 3×3 table 고리, lava = 가로 용암 띠 5칸, rare = 무작위 10칸을 diamond/iron/coal/table/furnace로
+#   c (분포 밖): uniform = 시야 전체를 sand로, letter = 돌로 만든 'H' (3×5)
+EDITS = ['none', 'ring', 'lava', 'rare', 'uniform', 'letter']
+H_SHAPE = [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]
+
+
+def apply_edit(env, edit, tile, rng):
+  """시야 안 칸을 편집. 플레이어 칸과 변경 타일, object가 있는 칸은 건드리지 않는다. 반환: 바뀐 칸 수."""
+  p = np.array(env.player_pos)
+  off = np.array(VIEW) // 2
+  cells = [p + (x, y) - off for y in range(VIEW[1]) for x in range(VIEW[0])]
+  ok = lambda c: (0 <= c[0] < 64 and 0 <= c[1] < 64 and not np.array_equal(c, p) and not np.array_equal(c, tile)  # noqa: E731
+                  and env._world[tuple(c)][1] is None)
+  if edit == 'uniform':
+    todo = [(c, 'sand') for c in cells]
+  elif edit == 'rare':
+    pick = rng.permutation(len(cells))[:10]
+    todo = [(cells[i], str(rng.choice(['diamond', 'iron', 'coal', 'table', 'furnace']))) for i in pick]
+  else:
+    for _ in range(50):
+      x0, y0 = int(rng.integers(0, VIEW[0])), int(rng.integers(0, VIEW[1]))
+      if edit == 'ring':
+        shape = [(dx, dy) for dx in range(3) for dy in range(3) if (dx, dy) != (1, 1)]
+        mat = 'table'
+      elif edit == 'lava':
+        shape, mat = [(dx, 0) for dx in range(5)], 'lava'
+      else:
+        shape, mat = H_SHAPE, 'stone'
+      cs = [p + (x0 + dx, y0 + dy) - off for dx, dy in shape]
+      if all(0 <= x0 + dx < VIEW[0] and 0 <= y0 + dy < VIEW[1] for dx, dy in shape) and all(ok(c) for c in cs):
+        todo = [(c, mat) for c in cs]
+        break
+    else:
+      raise Failed('edit no room')
+  n = 0
+  for c, mat in todo:
+    if ok(c):
+      env._world[tuple(c)] = mat
+      n += 1
+  return n
 
 
 class Runner:
@@ -92,8 +137,8 @@ def find_change(run, kind, rng):
 
 
 def generate(args):
-  kind, N, idx, K = args
-  seed = SEED_BASE + zlib.crc32(f'{kind}/{N}/{idx}'.encode()) % 10_000_000  # hash()는 실행마다 달라 재현되지 않는다
+  kind, N, idx, K, edit = (*args, 'none')[:5]  # edit는 선택 (기존 4개 인자 호출 호환)
+  seed = SEED_BASE + zlib.crc32(f'{kind}/{N}/{idx}{"" if edit == "none" else "/" + edit}'.encode()) % 10_000_000  # hash()는 실행마다 달라 재현되지 않는다
   rng = np.random.default_rng(seed)
   env = CrafterEnv(seed=seed, length=10000)
   env.reset()
@@ -109,6 +154,9 @@ def generate(args):
     if run.material(tile) != after:
       raise Failed('change failed')
     change_idx = len(run.frames) - 1  # 변화가 반영된 첫 프레임
+    if edit != 'none':
+      apply_edit(env, edit, tile, rng)
+      run.frames[-1] = env.render()  # 편집된 월드의 시작 이미지
     home = env.player_pos
 
     # 이탈: 한 방향으로 시야 밖까지
@@ -172,7 +220,7 @@ def generate(args):
     return None, 'tile changed'
   mats = {n: i for i, n in env.material_names().items()}
   return dict(
-      kind=kind, N=N, seed=seed, K=K,
+      kind=kind, N=N, seed=seed, K=K, edit=edit,
       frames=np.array(run.frames, np.uint8), actions=np.array(run.actions, np.uint8),
       player_pos=pos.astype(np.int16), tile=np.array(tile, np.int16),
       before=mats[before], after=mats[after],
@@ -187,16 +235,18 @@ def main():
   p.add_argument('--per_cell', type=int, default=60, help='(종류, N) 조합당 시나리오 수')
   p.add_argument('--context', type=int, default=16, help='warm-up 길이 (K=16 모델까지 쓸 수 있게 변화 전 실제 프레임을 16장 이상 확보)')
   p.add_argument('--workers', type=int, default=12)
+  p.add_argument('--edit', default='none', choices=EDITS, help='4-C 편집 맵 (이미지 한 장 평가 전용)')
+  p.add_argument('--kinds', default=','.join(TYPES))
   args = p.parse_args()
   out = pathlib.Path(args.out_dir)
   out.mkdir(parents=True, exist_ok=True)
   report = {}
   with mp.Pool(args.workers) as pool:
-    for kind in TYPES:
+    for kind in args.kinds.split(','):
       for N in NS:
         got, idx, reasons = 0, 0, {}
         while got < args.per_cell and idx < args.per_cell * 20:
-          jobs = [(kind, N, i, args.context) for i in range(idx, idx + args.per_cell * 2)]
+          jobs = [(kind, N, i, args.context, args.edit) for i in range(idx, idx + args.per_cell * 2)]
           idx += len(jobs)
           for sc, why in pool.imap(generate, jobs):
             reasons[why] = reasons.get(why, 0) + 1

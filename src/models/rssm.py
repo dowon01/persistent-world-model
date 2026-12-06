@@ -1,4 +1,4 @@
-"""Phase 3: RSSM world model (~/dev/dreamer/models/world_model.py에서 이식).
+"""Phase 3: RSSM world model (DreamerV3 구조).
 
 바뀌는 것은 과거를 저장하는 방식 하나: 프레임 context → 고정 크기 recurrent 상태.
   h_t = GRU(h_{t-1}, [z_{t-1}, a_{t-1}])             결정적 상태 (512)
@@ -11,7 +11,7 @@ Crafter에 맞춘 변경 (dreamer 원본 대비):
   - 72×72 입력: 인코더 72→36→18→9, 디코더 9→18→36→72 (칸 1개 = 8px 유지, 모든 지표가 그대로 동작)
   - 행동: 17개 이산 행동 one-hot. 시퀀스 첫 프레임처럼 직전 행동이 없으면 0 벡터
   - 보상·종료 예측은 뺀다 (3-A는 기억만 잰다. 3-B 에이전트 학습 때 추가)
-  - (rssm_mem, 2026-11-24 사용자 확인) mem_channels > 0이면 디코더 마지막 72×72 단계에 칸별 메모리 5채널을 이어붙인다.
+  - (rssm_mem) mem_channels > 0이면 디코더 마지막 72×72 단계에 칸별 메모리 5채널을 이어붙인다.
     Phase 1·2 UNet이 메모리를 입력에 받은 것과 같은 방식. 상태 (h, z)는 그대로라 메모리는 그림에만 쓰인다.
 학습 손실은 src/train_rssm.py.
 """

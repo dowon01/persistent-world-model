@@ -1,4 +1,4 @@
-# Phase 3-A: RSSM (~/dev/dreamer에서 이식). 과거 저장 방식만 프레임 context → recurrent 상태로 교체.
+# Phase 3: RSSM (Dreamer 구조). 과거 저장 방식만 프레임 context → recurrent 상태로 교체.
 # 데이터·바뀐 칸 가중치는 baseline_v2와 같은 정의. 손실 계수와 KL 설정은 dreamer 원본 값. 학습 시간은 Phase 1·2 모델(약 4시간)에 맞춘다
 name: rssm_v2
 data_dir: data/train

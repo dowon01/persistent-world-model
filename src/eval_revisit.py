@@ -166,6 +166,11 @@ def main():
   if args.retrieval:
     model.retrieval = args.retrieval
     name, cfg_name = name + f'+ret_{args.retrieval}', cfg_name + f'+ret_{args.retrieval}'
+  if args.scenarios.rstrip('/') != 'data/scenarios':  # 4-C 편집 맵 등 다른 시나리오 묶음
+    tag = pathlib.Path(args.scenarios).name
+    name, cfg_name = name + f'+sc_{tag}', cfg_name + f'+sc_{tag}'
+  if args.context != 16:  # 4-C: 이미지 한 장(--context 1) 등 기본과 다른 시작 프레임 수
+    name, cfg_name = name + f'+ctx{args.context}', cfg_name + f'+ctx{args.context}'
   clf = TileClassifier(CrafterEnv(seed=0))
   scs = load_scenarios(args.scenarios)
   for s in scs:

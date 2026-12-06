@@ -1,0 +1,14 @@
+# Phase 4-D 토크나이저 (첫 버전, 이웃 칸을 봄 → 최종은 vqvae_miner_patch): Procgen miner memory 모드, 72×72 패딩 (칸 격자 정렬) → 9×9 토큰, 코드 512.
+name: vqvae_miner
+data_dir: data/procgen_miner
+out_dir: outputs/vqvae_miner
+token_dir: data/procgen_miner_tokens
+seed: 0
+model: {codes: 512, dim: 64, hidden: 128, res_hidden: 64, res_layers: 2, beta: 0.25}
+train:
+  steps: 40000
+  batch: 128
+  lr: 2.0e-4
+  log_every: 100
+  eval_every: 5000
+  ckpt_every: 1000

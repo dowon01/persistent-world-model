@@ -1,4 +1,4 @@
-# Persistent Crafter World Model
+# Phase 1: 망각 측정과 위치 기반 Memory
 
 키보드로 플레이할 수 있는 신경망 Crafter(action-conditioned world model)를 만들고, **플레이어가 바꾼 세계를 시야 밖에 나갔다 돌아왔을 때도 기억하는지** 측정한 프로젝트.
 

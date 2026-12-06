@@ -210,6 +210,8 @@ def main():
     if args.retrieval:
       model.retrieval = args.retrieval
       name += f'+ret_{args.retrieval}'
+    if args.context != 16:  # 4-C: 이미지 한 장 시작
+      name += f'+ctx{args.context}'
   byN = collections.defaultdict(list)
   for s in scs:
     byN[int(s['N'])].append(s)

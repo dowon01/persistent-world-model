@@ -1,6 +1,6 @@
 """Phase 3 RSSM 학습. python src/train_rssm.py --config configs/rssm_v2.yaml
 
-손실 (~/dev/dreamer/utils/train_world_model.py와 같은 형태, 보상·종료 제외):
+손실 (DreamerV3 world model 손실과 같은 형태, 보상·종료 제외):
   복원  = obs_weight · mean_픽셀[ w · (x̂ − x)² / (2·obs_std²) ]   (Normal(x̂, obs_std) 음의 로그우도에서 상수 제외)
           w = 1 + λ·(바뀐 칸) : Phase 1 v2와 같은 바뀐 칸 가중치. 없으면 변화를 그리지 못했다
   KL    = max(α·KL(sg(post) ‖ prior) + (1−α)·KL(post ‖ sg(prior)), free_bits)   (KL balancing, t ≥ 1)
@@ -9,7 +9,7 @@
     KL   = dyn · mean max(KL(sg(post) ‖ prior), free) + rep · mean max(KL(post ‖ sg(prior)), free)
            KL은 변수 64개 합 (nats), free bits는 (배치, 시점)마다. 확률은 unimix 섞은 것
     v2의 '변수 평균 KL + 픽셀 평균 복원'을 그대로 두고 KL 계수만 바꾸면 복원 대비 KL 비중이 원본 V3와 달라져서 단위까지 V3에 맞춘다.
-메모리 (rssm_mem, 2026-11-24 사용자 확인, 설계 ①A ②a β):
+메모리 (rssm_mem):
   디코더 입력에 칸별 메모리 (시점 t = 시퀀스 안 프레임 0..t−1의 칸별 최신 합성, 실제 위치, src/models/memory.py tile_composite_seq).
   query[t] = 위치[t−1] + 행동[t−1] 방향 (평가 때도 다음 프레임 위치를 모르고 같은 규칙). 샘플마다 memory_drop 확률로 메모리 전체를 0으로.
   prior 복원 손실: posterior는 x_t를 이미 봐서 메모리 없이도 복원할 수 있다 → 디코더가 메모리를 무시하도록 배울 위험.
@@ -118,7 +118,7 @@ def sequence_memory(frames, prev, pos, drop, old=False):
 
 
 def corrupt_memory(mem, mem_old, p, max_age, old_frac):
-  """1안 (2026-11-26 확인): 메모리 오염 흉내. 상상할 때 디코더는 자기가 그린 프레임을 나이 1 메모리로 받는다.
+  """메모리 오염 흉내 (rssm_mem_corrupt_v3). 상상할 때 디코더는 자기가 그린 프레임을 나이 1 메모리로 받는다.
   학습 메모리는 늘 실제 프레임이라 '최근 메모리 = 정답'으로 배우는 것을 막는다.
   대상: 나이 ≤ max_age인 칸 (h가 확인할 수 있는 칸). 그중 비율 p를 바꾼다:
     old_frac 확률로 그 칸을 처음 본 모습 (mem_old, 되돌림 흉내), 나머지는 같은 시점 시야의 무작위 다른 칸.
@@ -220,7 +220,7 @@ def main():
       if mcfg and mcfg.get('prior_recon'):  # 상상 때와 같은 입력: prior 샘플 + 메모리 (t ≥ 1)
         zp = categorical_state(prior[:, 1:].detach(), S, D, net.unimix)
         mem_p = mem[:, 1:]
-        if cc:  # 1안: prior 복원 쪽 메모리만 오염 (posterior 쪽은 현재 프레임을 봐서 배울 게 없음)
+        if cc:  # prior 복원 쪽 메모리만 오염 (posterior 쪽은 현재 프레임을 봐서 배울 게 없음)
           mem_p = corrupt_memory(mem_p, mem_old[:, 1:], cc['p'], cc['max_age'], cc['old_frac'])
         recon_p = net.decode(hs[:, 1:].detach().flatten(0, 1), zp.flatten(0, 1),
                              mem_p.flatten(0, 1)).float().view_as(frames[:, 1:])

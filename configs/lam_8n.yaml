@@ -1,0 +1,21 @@
+# Phase 4-B: lam_8과 같고 바뀐 칸 가중치만 전이별 정규화 (src/models/lam.py loss norm).
+# Phase 4-B: latent action 모델. 코드북 8개 (8 = Genie와 같음, 16 = 비교). 두 LAM은 코드 수 외 모든 설정이 같다.
+# 샘플링 = 전이 균일 (행동 라벨로 만든 상호작용 풀은 쓰지 않음). 손실 = 바뀐 칸(토큰이 달라진 칸) 가중 CE + VQ commitment.
+name: lam_8n
+data_dir: data/train
+out_dir: outputs/lam_8n
+seed: 0
+model:
+  token_dir: data/tokens
+  lam: {codes: 8, dim: 256, layers: 4, heads: 8, code_dim: 32}
+train:
+  steps: 45000         # 12.5 it/s × 1시간
+  batch: 256
+  lr: 3.0e-4
+  warmup: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0
+  change_weight: 324.0  # norm: 전이마다 바뀐 칸 가중치 합 = 324 (= 4·81, 안 바뀐 칸 기본 가중치 합의 4배)
+  change_norm: true     # 이동(바뀐 칸 수십 개)과 설치(1~2칸)가 같은 무게
+  log_every: 200
+  eval_every: 5000

@@ -1,4 +1,4 @@
-# Phase 3-A 재학습: rssm_v2 + DreamerV3 설정 (2026-11-24 사용자 확인, 진단 결과 B안).
+# Phase 3 재학습: rssm_v2 + DreamerV3 설정.
 # 바뀌는 것: grad clip 1000, KL을 dyn 0.5 / rep 0.1로 분리, free bits 1.0 nat (변수 64개 합 기준), unimix 1%.
 # KL 단위가 변수 합으로 바뀌므로 복원 손실도 V3처럼 픽셀 합([0,1] 기준)으로 맞춘다. 나머지(구조·데이터·바뀐 칸 가중치·lr·스텝)는 v2와 같다
 name: rssm_v3

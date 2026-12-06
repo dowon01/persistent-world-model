@@ -1,0 +1,32 @@
+# Phase 4-B: token_mem_k4와 행동 입력만 다름 — 실제 행동 대신 고정된 LAM의 latent (2단계, Genie와 같음).
+# memory 위치 이동도 라벨 없는 latent → 이동 표(lat2move). 샘플링 풀·바뀐 칸 가중치는 4-A와 같다 (입력 하나만 바꾸기 위해; 이 둘은 라벨·정답 재질로 만든 것).
+name: lat_mem_k4
+data_dir: data/train
+out_dir: outputs/lat_mem_k4
+seed: 0
+model:
+  type: token
+  token_dir: data/tokens
+  context: 4
+  latent: {dir: outputs/lam_chosen}   # 4-B: 행동 라벨 대신 고정된 LAM latent (train_lam.py choose가 고른 것)
+  memory: {drop: 0.2}   # memory를 비우는 샘플 비율 (Phase 1과 같음)
+  transformer: {dim: 384, layers: 10, heads: 8, steps: 8}   # 약 18M (UNet 16.9M). steps = 생성 시 MaskGIT 반복 수 (greedy)
+train:
+  steps: 90000          # 6.3 it/s × 4시간
+  batch: 64
+  lr: 3.0e-4
+  warmup: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0
+  ctx_noise: 0.05       # context 토큰을 바꾸는 비율 상한 (Phase 1 context 노이즈 0.1에 해당)
+  mix: {all: 0.35, mem_terrain: 0.2, mem_changed: 0.15, inter_ok: 0.2, inter_fail: 0.05, inter_fail_nomat: 0.05}   # Phase 1 memory_v3와 같은 비율
+  memory_index: memory_index_K4_recent.npz   # mem_* 풀 색인 (샘플링 풀만 씀)
+  change_weight: 10.0   # 칸 가중치 1 + λ·(바뀐 칸, 성공 시 인벤토리 줄)
+  fail_target_weight: true
+  log_every: 100
+  eval_every: 5000
+  ckpt_every: 1000
+eval:
+  horizons: [1, 5, 10, 20, 50]
+  rollout_len: 50
+  num_rollouts: 64

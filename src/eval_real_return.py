@@ -100,6 +100,7 @@ def main():
   p = argparse.ArgumentParser()
   p.add_argument('--model', required=True)
   p.add_argument('--retrieval', default=None, help='memory 검색 규칙 덮어쓰기 (예: tile)')
+  p.add_argument('--pos_rule', default='robust', choices=['robust', 'walkable', 'shift'], help='memory 위치 추정 규칙 (기본 robust)')
   p.add_argument('--scenarios', default='data/scenarios')
   p.add_argument('--kinds', default='place_stone,place_table')
   p.add_argument('--context', type=int, default=16)
@@ -111,10 +112,14 @@ def main():
   clf = TileClassifier(CrafterEnv(seed=0))
   model, name, *_ = load_model(args.model, dev)
   if hasattr(model, 'pos_rule'):
-    model.pos_rule = 'robust'
+    model.pos_rule = args.pos_rule
+    if args.pos_rule != 'robust':
+      name += f'+pos_{args.pos_rule}'
     if args.retrieval:
       model.retrieval = args.retrieval
       name += f'+ret_{args.retrieval}'
+  if args.context != 16:  # 4-C: 이미지 한 장 시작
+    name += f'+ctx{args.context}'
   byN = collections.defaultdict(list)
   for s in load_scenarios(args.scenarios):
     if str(s['kind']) in args.kinds.split(',') and (not args.per_cell or len(byN[int(s['N'])]) < args.per_cell):
